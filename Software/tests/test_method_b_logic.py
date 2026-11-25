@@ -17,7 +17,7 @@ GUI=(ROOT/'pushpak_motor_test_gui_final_voltagefix.py').read_text(encoding='utf-
 FW=(ROOT/'..' / 'Firmware' / 'Pushpak_Motor_Test_Rig'/'Pushpak_Motor_Test_Rig.ino').read_text(encoding='utf-8')
 AST=ast.parse(GUI)
 GUI_CLASS=next(x for x in AST.body if isinstance(x,ast.ClassDef) and x.name=='ScientificTachRig')
-FUNCS={'is_daq_torque','daq_torque_from_frame','current_daq_torque_offset_nm','fresh_daq_sample','log_latest_sample','csv_number','extra_csv_header','extra_csv_row','filtered_daq_frame','_trim_history','_refresh_channel_labels'}
+FUNCS={'is_daq_torque','daq_torque_from_frame','current_daq_torque_offset_nm','fresh_daq_sample','log_latest_sample','csv_number','extra_csv_header','extra_csv_row','filtered_daq_frame','_trim_history','_refresh_channel_labels','is_daq_thrust','daq_thrust_from_frame'}
 CLASS=ast.ClassDef(name='RigBase', bases=[], keywords=[], body=[x for x in GUI_CLASS.body if isinstance(x,ast.FunctionDef) and x.name in FUNCS], decorator_list=[])
 import bisect
 NAMESPACE={'bisect': bisect, 'time': time, 'math':math, 'datetime':datetime, 'aligned_sixaxis':aligned_sixaxis, 'AXIS_NAMES': AXIS_NAMES, 'AXIS_UNITS': AXIS_UNITS}
@@ -35,6 +35,9 @@ class Curve:
 class RigStub(NAMESPACE['RigBase']):
     def __init__(self,daq=True):
         self.torque_source_combo=Combo(int(daq))
+        self.thrust_source_combo=Combo(0)  # Arduino thrust in these tests
+        self.daq_thrust_channel_combo=Combo(2,'CH3 · Fz')
+        self.daq_thrust_sign_combo=Combo(0,'+1')
         self.daq_rate_combo=Combo(0,'100')
         self.daq_channel_combo=Combo(5,'CH6')
         self.daq_sign_combo=Combo(0,'+1')
@@ -55,10 +58,11 @@ class RigStub(NAMESPACE['RigBase']):
         self.log_index=0
         self.elapsed_start=time.perf_counter()-1
         self.sample_period_s=.02
-        keys='time_h timestamp_h pwm_h rpm_h volt_h curr_h thrust_h torque_h airspeed_h adc_v_h adc_i_h refresh_h pwm_s_h rpm_s_h volt_s_h curr_s_h thrust_s_h torque_s_h airspeed_s_h thrust_seq_h thrust_fresh_h thrust_age_h torque_source_h daq_age_h daq_delta_h daq_channel_h daq_rate_h daq_tare_h daq_tare_active_h sixaxis_aligned_h sixaxis_filtered_h sixaxis_filter_window_h sixaxis_gui_zero_h'.split()
+        keys='time_h timestamp_h pwm_h rpm_h volt_h curr_h thrust_h torque_h airspeed_h adc_v_h adc_i_h refresh_h pwm_s_h rpm_s_h volt_s_h curr_s_h thrust_s_h torque_s_h airspeed_s_h thrust_seq_h thrust_fresh_h thrust_age_h torque_source_h daq_age_h daq_delta_h daq_channel_h daq_rate_h daq_tare_h daq_tare_active_h thrust_source_h sixaxis_aligned_h sixaxis_filtered_h sixaxis_filter_window_h sixaxis_gui_zero_h'.split()
         for name in keys: setattr(self,name,[])
         self.HISTORY_ATTRS=tuple(keys)
         self.MAX_HISTORY_ROWS=10**6
+        self.GRAMS_PER_NEWTON=1000.0/9.80665
         self._history_trim_warned=False
         self.chart_rows={}
         self.graphs={}
@@ -153,6 +157,31 @@ class MethodBTests(unittest.TestCase):
         rig=RigStub();rig.log_latest_sample()
         self.assertEqual(len(rig.extra_csv_header()),len(rig.extra_csv_row(0)))
         self.assertIn('Thrust_Sequence',rig.extra_csv_header())
+    def test_thrust_from_gsv_force_in_grams(self):
+        rig=RigStub(); rig.thrust_source_combo.idx=1
+        ts=time.perf_counter()-.005
+        frame=(1,2,12.0,4,5,.3,7,8)          # Fz = 12.0 N
+        rig.daq_frames.append((ts,frame)); rig.daq_filtered_frames.append((ts,frame))
+        rig.daq_sixaxis_zero[2]=2.0          # software zero 2.0 N
+        rig.log_latest_sample()
+        grams=(12.0-2.0)*1000/9.80665
+        self.assertAlmostEqual(rig.thrust_h[0],grams,places=3)
+        self.assertAlmostEqual(rig.thrust_s_h[0],grams,places=3)
+        self.assertEqual(rig.thrust_source_h[0],'GSV-8DS CH3 · Fz')
+        self.assertEqual(rig.extra_csv_row(0)[0],'GSV-8DS CH3 · Fz')
+    def test_gsv_thrust_sign_and_offline(self):
+        rig=RigStub(); rig.thrust_source_combo.idx=1; rig.daq_thrust_sign_combo.idx=1
+        ts=time.perf_counter()-.005
+        rig.daq_frames.append((ts,(1,2,-5.0,4,5,.3,7,8))); rig.daq_filtered_frames.append((ts,(1,2,-5.0,4,5,.3,7,8)))
+        rig.log_latest_sample()
+        self.assertAlmostEqual(rig.thrust_h[0],5.0*1000/9.80665,places=3)
+        off=RigStub(); off.thrust_source_combo.idx=1; off.daq_connected=False
+        off.log_latest_sample()
+        self.assertTrue(math.isnan(off.thrust_h[0]))   # never falls back to the Arduino value
+        self.assertEqual(off.csv_number(off.thrust_h[0]),'')
+    def test_arduino_thrust_still_default_path(self):
+        rig=RigStub(); rig.log_latest_sample()
+        self.assertEqual(rig.thrust_h[0],105); self.assertEqual(rig.thrust_source_h[0],'Arduino')
     def test_firmware_bypass_preserves_serial1(self):
         for needle in ["cmd == 'h'", 'STATUS:ARDUINO_TORQUE_DISABLED',
                        'STATUS:ARDUINO_TORQUE_ENABLED', 'sendData(Serial, true)',

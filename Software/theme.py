@@ -35,6 +35,21 @@ SIX_AXIS_KEYS = ('thrust', 'current', 'rpm', 'torque', 'voltage', 'airspeed')  #
 SANS = "'Segoe UI Variable Text', 'Segoe UI', 'Inter', sans-serif"
 MONO = "'Cascadia Mono', 'JetBrains Mono', Consolas, monospace"
 
+# pyqtgraph can divide by zero while choosing axis ticks for a degenerate data
+# range (seen on the bench as repeated ZeroDivisionError in AxisItem.tickValues).
+# Drawing an axis without ticks for that frame is harmless; an error is not.
+_pg_tick_values = pg.AxisItem.tickValues
+
+
+def _safe_tick_values(self, minVal, maxVal, size):
+    try:
+        return _pg_tick_values(self, minVal, maxVal, size)
+    except ZeroDivisionError:
+        return []
+
+
+pg.AxisItem.tickValues = _safe_tick_values
+
 mode = 'dark'
 P = dict(PALETTES[mode])
 _plots = []   # (PlotWidget, kind) restyled on every theme change

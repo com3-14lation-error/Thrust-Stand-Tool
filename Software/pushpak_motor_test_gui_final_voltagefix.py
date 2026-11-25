@@ -292,7 +292,12 @@ class ScientificTachRig(QMainWindow):
         self.points = []
         self._capture_step_since = None
         self._connected_since = None
+        self._data_since_connect = False   # any DATA: line since the port opened
+        self._arm_request_id = 0
+        self._zero_low_since = None      # when idle raw current first fell below the zero
+        self._zero_warning_logged = False
         self._display_torque_nm = float('nan')
+        self._display_thrust_g = float('nan')
 
 
         self.thread = None
@@ -355,7 +360,8 @@ class ScientificTachRig(QMainWindow):
 
         pg.setConfigOptions(antialias=True)
         self.init_ui()
-        self.on_torque_source_changed(0)
+        self.on_torque_source_changed(self.torque_source_combo.currentIndex())
+        self.on_thrust_source_changed(self.thrust_source_combo.currentIndex())
         self._space_filter = SpaceStopFilter(self.on_stop_pressed)
         QApplication.instance().installEventFilter(self._space_filter)
 
@@ -1050,6 +1056,7 @@ class ScientificTachRig(QMainWindow):
     # --- other pages ---------------------------------------------------------
     def _build_hardware_page(self):
         content, lay = self._page()
+        lay.addWidget(self._build_sources_card())
         cols = QHBoxLayout()
         cols.setSpacing(16)
         lay.addLayout(cols)
@@ -1091,7 +1098,7 @@ class ScientificTachRig(QMainWindow):
 
         frame, card = ui.card()
         card.addWidget(ui.heading('Six-axis DAQ (GSV-8DS)'))
-        card.addWidget(ui.help_text('Optional. Needed for GSV torque and dynamic capture. '
+        card.addWidget(ui.help_text('Primary source for thrust and torque, and needed for dynamic capture. '
                                     'Close GSVmulti first; use a different port from the Arduino.'))
         self.daq_port_combo = QComboBox()
         self.daq_port_combo.setEditable(True)
@@ -1113,31 +1120,6 @@ class ScientificTachRig(QMainWindow):
         self.daq_status_lbl = QLabel('DAQ: DISCONNECTED')
         self.daq_status_lbl.setWordWrap(True)
         card.addWidget(self.daq_status_lbl)
-        self.torque_source_combo = QComboBox()
-        self.torque_source_combo.addItems(['Arduino torque', 'GSV-8DS torque (bypass Arduino)'])
-        self.torque_source_combo.currentIndexChanged.connect(self.on_torque_source_changed)
-        self.daq_channel_combo = QComboBox()
-        self.daq_channel_combo.addItems([f'CH{i}' for i in range(1, 9)])
-        self.daq_channel_combo.setCurrentText('CH6')  # User must confirm Mz mapping
-        self.daq_sign_combo = QComboBox()
-        self.daq_sign_combo.addItems(['+1', '-1'])
-        self.daq_sign_combo.currentIndexChanged.connect(self.reset_daq_tare)
-        self.daq_channel_combo.currentIndexChanged.connect(self.reset_daq_tare)
-        src = QHBoxLayout()
-        src.addLayout(self._field('Torque source', self.torque_source_combo), 2)
-        src.addLayout(self._field('Torque channel', self.daq_channel_combo), 1)
-        src.addLayout(self._field('Sign', self.daq_sign_combo), 1)
-        card.addLayout(src)
-        self.daq_calibrated_chk = QCheckBox('Use the K6D40 device-calibrated output (operator verified the matrix)')
-        self.daq_calibrated_chk.setToolTip('The GSV-8DS device matrix is assumed, not automatically checked. Verify against GSVmulti and a known load.')
-        # The user's GSVmulti screenshots show a stored, enabled 6-axis matrix.
-        # Reuse that configuration by default; do NOT apply the matrix a second time.
-        # Turning this off prevents unverified values being used as motor torque.
-        self.daq_calibrated_chk.setChecked(True)
-        self.daq_calibrated_chk.toggled.connect(self.update_torque_display)
-        self.daq_calibrated_chk.toggled.connect(self.update_daq_verification_live)
-        self.daq_calibrated_chk.toggled.connect(self.on_daq_units_confirmation_changed)
-        card.addWidget(self.daq_calibrated_chk)
         self.btn_daq_help = QPushButton('DAQ calibration && wiring notes  ▸')
         self.btn_daq_help.setProperty('role', 'link')
         self.btn_daq_help.setCheckable(True)
@@ -1148,7 +1130,7 @@ class ScientificTachRig(QMainWindow):
         self.daq_help_notice.hide()
         card.addWidget(notice)
         card.addStretch(1)
-        cols.addWidget(frame, 1)
+        cols.insertWidget(0, frame, 1)  # the primary data source comes first
 
         row = QHBoxLayout()
         row.setSpacing(16)
@@ -1176,6 +1158,79 @@ class ScientificTachRig(QMainWindow):
         lay.addLayout(row)
         lay.addStretch(1)
         return self._scroll_page(content)
+
+    def _build_sources_card(self):
+        """Where thrust and torque come from. The six-axis DAQ is the primary source."""
+        frame, card = ui.card()
+        card.addWidget(ui.heading('Measurement sources'))
+        card.addWidget(ui.help_text(
+            'Thrust and torque come from the GSV-8DS six-axis sensor by default. Choose Arduino to use '
+            "the stand's own load cells instead. With a GSV-8DS source and the DAQ offline, the reading "
+            'shows "--" rather than falling back silently.'))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+
+        self.thrust_source_combo = QComboBox()
+        self.thrust_source_combo.addItems(['Arduino thrust load cell', 'GSV-8DS force (six-axis)'])
+        self.daq_thrust_channel_combo = QComboBox()
+        self.daq_thrust_channel_combo.addItems(['CH1 · Fx', 'CH2 · Fy', 'CH3 · Fz'])
+        self.daq_thrust_sign_combo = QComboBox()
+        self.daq_thrust_sign_combo.addItems(['+1', '-1'])
+
+        self.torque_source_combo = QComboBox()
+        self.torque_source_combo.addItems(['Arduino torque', 'GSV-8DS torque (bypass Arduino)'])
+        self.daq_channel_combo = QComboBox()
+        self.daq_channel_combo.addItems([f'CH{i}' for i in range(1, 9)])
+        self.daq_sign_combo = QComboBox()
+        self.daq_sign_combo.addItems(['+1', '-1'])
+
+        # Remembered choices; GSV-8DS is the primary source when nothing is saved.
+        def saved(key, default, count):
+            try:
+                value = int(self.ui_settings.value(key, default))
+            except (TypeError, ValueError):
+                value = default
+            return value if 0 <= value < count else default
+        self.thrust_source_combo.setCurrentIndex(saved('thrust_source', 1, 2))
+        self.daq_thrust_channel_combo.setCurrentIndex(saved('thrust_channel', 2, 3))  # Fz
+        self.daq_thrust_sign_combo.setCurrentIndex(saved('thrust_sign', 0, 2))
+        self.torque_source_combo.setCurrentIndex(saved('torque_source', 1, 2))
+        self.daq_channel_combo.setCurrentIndex(saved('torque_channel', 5, 8))  # CH6 = Mz; confirm mapping
+        self.daq_sign_combo.setCurrentIndex(saved('torque_sign', 0, 2))
+
+        for row, (label, source, channel, sign) in enumerate((
+                ('Thrust', self.thrust_source_combo, self.daq_thrust_channel_combo, self.daq_thrust_sign_combo),
+                ('Torque', self.torque_source_combo, self.daq_channel_combo, self.daq_sign_combo))):
+            grid.addLayout(self._field(f'{label} source', source), row, 0)
+            grid.addLayout(self._field(f'{label} channel', channel), row, 1)
+            grid.addLayout(self._field('Sign', sign), row, 2)
+        grid.setColumnStretch(0, 3)
+        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(2, 1)
+        card.addLayout(grid)
+
+        self.thrust_source_combo.currentIndexChanged.connect(self.on_thrust_source_changed)
+        self.torque_source_combo.currentIndexChanged.connect(self.on_torque_source_changed)
+        self.daq_sign_combo.currentIndexChanged.connect(self.reset_daq_tare)
+        self.daq_channel_combo.currentIndexChanged.connect(self.reset_daq_tare)
+        for key, combo in (('thrust_channel', self.daq_thrust_channel_combo),
+                           ('thrust_sign', self.daq_thrust_sign_combo),
+                           ('torque_channel', self.daq_channel_combo), ('torque_sign', self.daq_sign_combo)):
+            combo.currentIndexChanged.connect(lambda i, k=key: self.ui_settings.setValue(k, i))
+            combo.currentIndexChanged.connect(lambda _i: self.update_torque_display())
+
+        self.daq_calibrated_chk = QCheckBox('Use the K6D40 device-calibrated output (operator verified the matrix)')
+        self.daq_calibrated_chk.setToolTip('The GSV-8DS device matrix is assumed, not automatically checked. Verify against GSVmulti and a known load.')
+        # The user's GSVmulti screenshots show a stored, enabled 6-axis matrix.
+        # Reuse that configuration by default; do NOT apply the matrix a second time.
+        # Turning this off prevents unverified values being used as thrust or torque.
+        self.daq_calibrated_chk.setChecked(True)
+        self.daq_calibrated_chk.toggled.connect(self.update_torque_display)
+        self.daq_calibrated_chk.toggled.connect(self.update_daq_verification_live)
+        self.daq_calibrated_chk.toggled.connect(self.on_daq_units_confirmation_changed)
+        card.addWidget(self.daq_calibrated_chk)
+        return frame
 
     def _build_motor_setup_page(self):
         content, lay = self._page()
@@ -1704,6 +1759,21 @@ class ScientificTachRig(QMainWindow):
         self.send_cmd("s")
         if not self.is_armed:
             self.btn_arm.set_arm_state('arming')
+            self._arm_request_id += 1
+            request = self._arm_request_id
+            QTimer.singleShot(8000, lambda: self._arm_reply_timeout(request))
+
+    def _arm_reply_timeout(self, request):
+        if request != self._arm_request_id or self.is_armed or self.btn_arm.arm_state != 'arming':
+            return
+        self.btn_arm.set_arm_state('disarmed')
+        if not self._data_since_connect:
+            reason = ('The Arduino has not sent any data since connecting, so it is not running the '
+                      'Pushpak firmware or this is the wrong port.')
+        else:
+            reason = 'The Arduino did not confirm arming within 8 s. See the Event log for its reply.'
+        self.show_stop_banner('Arming failed. ' + reason)
+        self.log_txt.append(f"[{time.strftime('%H:%M:%S')}] Arm request not confirmed by the Arduino.")
 
     def on_stop_pressed(self):
         connected = bool(self.thread and self.thread.isRunning())
@@ -1728,9 +1798,22 @@ class ScientificTachRig(QMainWindow):
         theme.set_tone(self.nav_daq_dot, 'ok' if daq_on else '')
         self.nav_daq_state.setText(self.daq_port_combo.currentText().strip() if daq_on else 'Offline')
         theme.set_tone(self.nav_daq_state, 'muted' if daq_on else 'warn')
-        if connected:
+        silent_for = (time.time() - self._connected_since) if (connected and self._connected_since) else 0
+        if connected and not self._data_since_connect and silent_for > 8:
+            # The port opened, but no telemetry arrived: wrong port or other firmware.
+            self.conn_banner_lbl.setText(
+                f'Connected to {port}, but the Arduino is not sending data. Check that {port} is the '
+                'Arduino (not the six-axis DAQ) and that the Pushpak firmware is uploaded to it.')
+            self.btn_banner_connect.hide()
+            self.conn_banner.show()
+        elif connected and self._data_since_connect and time.time() - self.last_data_time > 3:
+            self.conn_banner_lbl.setText(f'The Arduino on {port} stopped sending data. Check the USB cable.')
+            self.btn_banner_connect.hide()
+            self.conn_banner.show()
+        elif connected:
             self.conn_banner.hide()
         else:
+            self.btn_banner_connect.show()
             ports = [p.device for p in serial.tools.list_ports.comports()]
             if port:
                 self.conn_banner_lbl.setText(f'Arduino not connected. Connect on {port}, or choose another port.')
@@ -1748,14 +1831,19 @@ class ScientificTachRig(QMainWindow):
             session = f'Session {secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}'
         parts = [f'Arduino {port if connected else "offline"}',
                  f'Six-axis {"live" if daq_on else "offline"}',
+                 f'Thrust from {"GSV-8DS" if self.is_daq_thrust() else "Arduino"}',
                  f'Torque from {"GSV-8DS" if self.is_daq_torque() else "Arduino"}']
         if session:
             parts.append(session)
         self.session_lbl.setText('  ·  '.join(parts))
         self.footer_info.setText(f'Log every {self.sample_period_s:g} s · '
+                                 f'Thrust: {"GSV-8DS" if self.is_daq_thrust() else "Arduino"} · '
                                  f'Torque: {"GSV-8DS" if self.is_daq_torque() else "Arduino"}')
-        self.torque_card.note_lbl.setText('Source: GSV-8DS DAQ' if self.is_daq_torque()
-                                          else 'Source: Arduino load cells')
+        if self.is_daq_torque() and not self.daq_connected:
+            self.torque_card.note_lbl.setText('GSV-8DS offline: connect it, or choose Arduino (Hardware page)')
+        else:
+            self.torque_card.note_lbl.setText('Source: GSV-8DS DAQ' if self.is_daq_torque()
+                                              else 'Source: Arduino load cells')
         self._refresh_controls()
 
     def _refresh_controls(self):
@@ -1786,6 +1874,9 @@ class ScientificTachRig(QMainWindow):
             sweep_hint = 'Connect the Arduino first.'
         elif not armed:
             sweep_hint = 'Arm the ESC to run a test.'
+        elif (self.is_daq_thrust() or self.is_daq_torque()) and not self.daq_connected:
+            sweep_hint = ('Thrust or torque comes from the GSV-8DS, which is offline: connect it, '
+                          'or choose Arduino under Measurement sources (Hardware page).')
         elif self.dynamic_auto_chk.isChecked() and not self.daq_connected:
             sweep_hint = 'The six-axis DAQ is offline: untick "Also record dynamic data" or connect it.'
         else:
@@ -1822,7 +1913,12 @@ class ScientificTachRig(QMainWindow):
         power = volt * curr if finite(volt) and finite(curr) else float('nan')
         omega = rpm * 2 * math.pi / 60.0 if finite(rpm) else float('nan')
         shaft = abs(torque) * omega if finite(torque) and finite(omega) else float('nan')
-        self.thrust_card.note_lbl.setText(f'Load cell · {thrust * 0.00980665:.2f} N' if finite(thrust) else 'Load cell')
+        source = ('GSV-8DS ' + self.daq_thrust_channel_combo.currentText().split(' ')[-1]
+                  if self.is_daq_thrust() else 'Load cell')
+        if self.is_daq_thrust() and not self.daq_connected:
+            self.thrust_card.note_lbl.setText('GSV-8DS offline: connect it, or choose Arduino (Hardware page)')
+        else:
+            self.thrust_card.note_lbl.setText(f'{source} · {thrust * 0.00980665:.2f} N' if finite(thrust) else source)
         self.rpm_card.note_lbl.setText(f'{omega:.0f} rad/s' if finite(omega) else '-- rad/s')
         self.power_card.val_lbl.setText(f'{power:.0f}W' if finite(power) else '--W')
         if finite(power) and power > 1.0:
@@ -2179,7 +2275,7 @@ class ScientificTachRig(QMainWindow):
                     self.dynamic_torque_plot.append((ts-rec.start_mono,
                                                      sign*values[channel]-signed_offset))
         self.update_daq_verification_live()
-        if self.is_daq_torque():
+        if self.is_daq_torque() or self.is_daq_thrust():
             self.update_torque_display()
 
     def change_daq_display_filter(self, index):
@@ -2252,7 +2348,7 @@ class ScientificTachRig(QMainWindow):
 
     def abort_auto_test_on_daq_fault(self, reason):
         # Convenience fail-stop; NOT a substitute for hardware ESC cut-off/E-stop.
-        if not self.is_daq_torque() or not self.auto_test_running:
+        if not (self.is_daq_torque() or self.is_daq_thrust()) or not self.auto_test_running:
             return
         self.send_cmd('x')
         self.auto_test_running = False
@@ -2275,6 +2371,22 @@ class ScientificTachRig(QMainWindow):
             return float('nan')
         signed = value if self.daq_sign_combo.currentIndex() == 0 else -value
         return signed - self.current_daq_torque_offset_nm()
+
+    GRAMS_PER_NEWTON = 1000.0 / 9.80665
+
+    def is_daq_thrust(self):
+        return self.thrust_source_combo.currentIndex() == 1
+
+    def daq_thrust_from_frame(self, frame):
+        """Thrust in grams from the selected GSV force axis, after the six-axis software zero."""
+        if not frame or not self.daq_calibrated_chk.isChecked():
+            return float('nan')
+        ch = self.daq_thrust_channel_combo.currentIndex()   # 0..2 = Fx, Fy, Fz
+        value = frame[1][ch]
+        if not math.isfinite(value):
+            return float('nan')
+        sign = 1 if self.daq_thrust_sign_combo.currentIndex() == 0 else -1
+        return sign * (value - self.daq_sixaxis_zero[ch]) * self.GRAMS_PER_NEWTON
 
     def current_daq_torque_offset_nm(self):
         '''Total software tare in *signed* Nm; never changes DAQ calibration.'''
@@ -2502,11 +2614,21 @@ class ScientificTachRig(QMainWindow):
         return frame, delta_ms, age_ms
 
     def update_torque_display(self, _=None):
+        """Refresh the DAQ-sourced thrust and torque cards (Arduino values come with each packet)."""
         if not hasattr(self, 'torque_card'):
             return
-        if self.is_daq_torque():
+        filtered_frame = None
+        if self.is_daq_torque() or self.is_daq_thrust():
             frame, _, _ = self.fresh_daq_sample()
             filtered_frame = self.filtered_daq_frame(frame)
+        if self.is_daq_thrust():
+            thrust = self.daq_thrust_from_frame(filtered_frame)
+            self._display_thrust_g = thrust
+            self.thrust_card.val_lbl.setText(f'{thrust:.0f}g' if math.isfinite(thrust) else '-- g')
+        elif self.latest_sample:
+            self._display_thrust_g = self.latest_sample.get('arduino_thrust', self.latest_sample['thrust'])
+            self.thrust_card.val_lbl.setText(f'{self._display_thrust_g:.0f}g')
+        if self.is_daq_torque():
             torque = self.daq_torque_from_frame(filtered_frame)
             self._display_torque_nm = torque
             self.torque_card.val_lbl.setText(f'{torque:.4f}Nm' if math.isfinite(torque) else '-- Nm')
@@ -2520,7 +2642,7 @@ class ScientificTachRig(QMainWindow):
                 self.cal_torque_live.setText(f'{value:.4f} Nm (Arduino)')
 
     def send_arduino_torque_bypass(self):
-        if self.thread and self.thread.isRunning():
+        if self.thread and self.thread.isRunning() and self._data_since_connect:
             self.arduino_torque_bypass_confirmed = False
             self.thread.send('h1' if self.is_daq_torque() else 'h0')
 
@@ -2532,6 +2654,7 @@ class ScientificTachRig(QMainWindow):
             QMessageBox.warning(self, 'Torque Source', 'Stop current automatic test before switching.')
             return
         daq_mode = (index == 1)
+        self.ui_settings.setValue('torque_source', index)
         QTimer.singleShot(0, self._refresh_connection_ui)
         self.daq_channel_combo.setEnabled(daq_mode)
         if hasattr(self, 'btn_daq_zero'):
@@ -2539,13 +2662,30 @@ class ScientificTachRig(QMainWindow):
             self.btn_daq_verify.setEnabled(daq_mode)
             self.btn_daq_clear_tare.setEnabled(daq_mode)
         self.daq_sign_combo.setEnabled(daq_mode)
-        self.daq_calibrated_chk.setEnabled(daq_mode)
+        self.daq_calibrated_chk.setEnabled(daq_mode or self.is_daq_thrust())
         self.btn_cal_torque_l.setEnabled(not daq_mode)
         self.btn_cal_torque_r.setEnabled(not daq_mode)
         self.btn_apply_torque_mode.setEnabled(not daq_mode)
         self.send_arduino_torque_bypass()
         if daq_mode:
             self.log_txt.append('GSV-8DS selected. Arduino torque readings will NOT be used as a fallback.')
+        self.update_torque_display()
+
+    def on_thrust_source_changed(self, index):
+        if self.auto_test_running:
+            self.thrust_source_combo.blockSignals(True)
+            self.thrust_source_combo.setCurrentIndex(0 if index == 1 else 1)
+            self.thrust_source_combo.blockSignals(False)
+            QMessageBox.warning(self, 'Thrust Source', 'Stop current automatic test before switching.')
+            return
+        daq_mode = index == 1
+        self.ui_settings.setValue('thrust_source', index)
+        self.daq_thrust_channel_combo.setEnabled(daq_mode)
+        self.daq_thrust_sign_combo.setEnabled(daq_mode)
+        self.daq_calibrated_chk.setEnabled(daq_mode or self.is_daq_torque())
+        if daq_mode:
+            self.log_txt.append('GSV-8DS selected for thrust. The Arduino load cell is NOT used as a fallback.')
+        QTimer.singleShot(0, self._refresh_connection_ui)
         self.update_torque_display()
 
     def toggle_serial(self):
@@ -2576,12 +2716,12 @@ class ScientificTachRig(QMainWindow):
             theme.set_tone(self.conn_led, 'ok')
             self.status_lbl.setText("STATUS: CONNECTED")
             self._connected_since = time.time()
+            self._data_since_connect = False
             self.btn_conn.setText("DISCONNECT")
             theme.set_role(self.btn_conn, "danger")
             self.health_lbl.setText("LINK: CONNECTED")
             theme.set_tone(self.health_lbl, 'ok')
-            self.log_txt.append(f"[{time.strftime('%H:%M:%S')}] Connected. Press ARM, then use 1100/1200/1300 or SET PWM.")
-            self.send_arduino_torque_bypass()
+            self.log_txt.append(f"[{time.strftime('%H:%M:%S')}] Port open; waiting for the Arduino to start (about 5 s).")
         else:
             theme.set_tone(self.conn_led, 'bad')
             self.status_lbl.setText("STATUS: DISCONNECTED")
@@ -2611,7 +2751,7 @@ class ScientificTachRig(QMainWindow):
         if self.thread and self.thread.isRunning() and time.time() - self.last_data_time > 3:
             self.health_lbl.setText("LINK: NO DATA")
             theme.set_tone(self.health_lbl, 'warn')
-        if self.auto_test_running and self.is_daq_torque():
+        if self.auto_test_running and (self.is_daq_torque() or self.is_daq_thrust()):
             frame, _, _ = self.fresh_daq_sample()
             if frame is None:
                 self.abort_auto_test_on_daq_fault('DAQ data stale or missing')
@@ -2621,6 +2761,8 @@ class ScientificTachRig(QMainWindow):
                 self.stop_pwm_or_auto_test()
 
     def handle_status(self, msg):
+        if msg.startswith('STATUS:'):
+            self._firmware_alive(msg)
         if 'STATUS:AIRSPEED_I2C_ON_' in msg:
             self.airspeed_bus_enabled = True
         elif ('STATUS:AIRSPEED_I2C_OFF' in msg or
@@ -2850,6 +2992,7 @@ class ScientificTachRig(QMainWindow):
     def update_gui(self, data):
         try:
             self.last_data_time = time.time()
+            self._firmware_alive(data)
             parts = data.replace("\r", "").replace("\x00", "").replace("DATA:", "").split(",")
             if len(parts) < 9:
                 return
@@ -2892,17 +3035,25 @@ class ScientificTachRig(QMainWindow):
                 self.display_volt = volt
             else:
                 self.display_volt = (self.power_display_alpha * volt) + ((1.0 - self.power_display_alpha) * self.display_volt)
+            if abs(self.display_volt) < 1e-4:
+                self.display_volt = 0.0
 
             if self.display_curr is None:
                 self.display_curr = curr
             else:
                 self.display_curr = (self.power_display_alpha * curr) + ((1.0 - self.power_display_alpha) * self.display_curr)
+            # The running average only approaches 0 A; snap it to 0 so the value never
+            # sinks to ~1e-300, which crashes the chart's axis-tick calculation.
+            if abs(self.display_curr) < 1e-4:
+                self.display_curr = 0.0
 
             self.pwm_card.val_lbl.setText(f"{pwm:.0f}µs")
             self.rpm_card.val_lbl.setText(f"{rpm:.0f}rpm")
             self.volt_card.val_lbl.setText(f"{self.display_volt:.1f}V" if voltage_ok else "-- V")
             self.curr_card.val_lbl.setText(f"{self.display_curr:.2f}A" if current_ok else "-- A")
-            self.thrust_card.val_lbl.setText(f"{thrust:.0f}g")
+            if not self.is_daq_thrust():
+                self._display_thrust_g = thrust
+                self.thrust_card.val_lbl.setText(f"{thrust:.0f}g")
             if not self.is_daq_torque():
                 self._display_torque_nm = torque
                 self.torque_card.val_lbl.setText(f"{torque:.4f}Nm")
@@ -2916,6 +3067,9 @@ class ScientificTachRig(QMainWindow):
                 self.cal_current_live.setText(f"{self.display_curr:.2f} A" if current_ok else "ADC INVALID")
             self.airspeed_card.val_lbl.setText(f"{airspeed:.1f}m/s" if airspeed_ok else "-- m/s")
             self.raw_curr_card.val_lbl.setText(str(raw_c))
+            # Current is (raw - zero) x scale, clamped at 0 A by the firmware: showing both
+            # numbers makes a stale zero point (raw at or below it) visible at a glance.
+            self._check_current_zero(raw_c, pwm)
             self.raw_volt_card.val_lbl.setText(str(raw_v))
 
             self.latest_sample = {
@@ -2924,7 +3078,9 @@ class ScientificTachRig(QMainWindow):
                 "volt": self.display_volt if voltage_ok else float("nan"),
                 "curr": self.display_curr if current_ok else float("nan"),
                 "adc_valid": adc_flags,
-                "thrust": thrust,
+                # Thrust from the selected source; the HX711 value is kept separately.
+                "thrust": self._display_thrust_g if self.is_daq_thrust() else thrust,
+                "arduino_thrust": thrust,
                 "torque": torque,
                 "arduino_torque": torque,
                 "arduino_recv_monotonic": recv_mono,
@@ -2937,7 +3093,8 @@ class ScientificTachRig(QMainWindow):
             self._update_derived(self.latest_sample)
             rec = self.dynamic_recorder
             if rec is not None:
-                fresh = rec.add_arduino(self.latest_sample, recv_mono)
+                # Dynamic files describe the Arduino's own HX711 samples.
+                fresh = rec.add_arduino(dict(self.latest_sample, thrust=thrust), recv_mono)
                 t_packet = recv_mono - rec.start_mono
                 self.dynamic_pwm_plot.append((t_packet, pwm))
                 self.dynamic_rpm_plot.append((t_packet, rpm))
@@ -2945,6 +3102,42 @@ class ScientificTachRig(QMainWindow):
                     self.dynamic_thrust_plot.append((self.last_thrust_sample_monotonic-rec.start_mono, thrust))
         except Exception as e:
             return
+
+    # A one-direction sensor cannot read below its zero at 0 A. Idle raw counts
+    # clearly under the stored zero mean the zero is out of date: every small
+    # current then shows as 0 A (seen on the bench: 1.23 A displayed as 0 A).
+    STALE_ZERO_MARGIN_COUNTS = 15     # ~0.15 A at 77 A/V; well above ADC noise
+    STALE_ZERO_HOLD_S = 2.0
+
+    def _check_current_zero(self, raw_c, pwm):
+        zero_text = self.cal_current_zero.text() if hasattr(self, 'cal_current_zero') else '--'
+        try:
+            zero = float(zero_text)
+        except ValueError:
+            zero = None
+        idle = (not self.is_armed) and pwm <= 1000.5
+        low = idle and zero is not None and raw_c < zero - self.STALE_ZERO_MARGIN_COUNTS
+        now = time.time()
+        if not low:
+            self._zero_low_since = None
+        elif self._zero_low_since is None:
+            self._zero_low_since = now
+        stale = low and now - self._zero_low_since >= self.STALE_ZERO_HOLD_S
+        note = self.curr_card.note_lbl
+        if stale:
+            note.setText(f'Zero looks out of date (raw {raw_c} < zero {zero_text}). '
+                         'Run ZERO CURRENT on the Motor setup page.')
+            note.setStyleSheet(f'color: {theme.c("warn")}; font-weight: 600;')
+            if not self._zero_warning_logged:
+                self._zero_warning_logged = True
+                self.log_txt.append(f"[{time.strftime('%H:%M:%S')}] Current zero looks out of date: idle raw "
+                                    f"{raw_c} is below the stored zero {zero_text}. Small currents will read 0 A "
+                                    "until ZERO CURRENT is run (ESC disarmed, no current flowing).")
+        else:
+            note.setText(f'Sensor raw {raw_c} · zero {zero_text}')
+            note.setStyleSheet('')
+            if not low:
+                self._zero_warning_logged = False
 
     def log_latest_sample(self):
         if self.latest_sample is None:
@@ -2973,13 +3166,25 @@ class ScientificTachRig(QMainWindow):
             filtered_torque = torque  # Arduino channel unchanged
             daq_delta, daq_age = float('nan'), float('nan')
             source = 'Arduino'
+        if self.is_daq_thrust():
+            # GSV force is sampled at the log instant; HX711 timing does not apply.
+            thrust_frame, _, _ = self.fresh_daq_sample(now)
+            thrust = self.daq_thrust_from_frame(thrust_frame)
+            thrust_filtered_frame = self.filtered_daq_frame(thrust_frame)
+            filtered_thrust = (self.daq_thrust_from_frame(thrust_filtered_frame)
+                               if thrust_filtered_frame else float('nan'))
+            thrust_source = 'GSV-8DS ' + self.daq_thrust_channel_combo.currentText()
+        else:
+            thrust = filtered_thrust = sample.get('arduino_thrust', sample["thrust"])
+            thrust_source = 'Arduino'
         self.time_h.append(ts)
         self.timestamp_h.append(timestamp)
         self.pwm_h.append(sample["pwm"])
         self.rpm_h.append(sample["rpm"])
         self.volt_h.append(sample["volt"])
         self.curr_h.append(sample["curr"])
-        self.thrust_h.append(sample["thrust"])
+        self.thrust_h.append(thrust)
+        self.thrust_source_h.append(thrust_source)
         self.torque_h.append(torque)
         self.thrust_seq_h.append(seq if seq is not None else '')
         self.thrust_fresh_h.append(int(fresh_thrust) if seq is not None else '')
@@ -3015,7 +3220,7 @@ class ScientificTachRig(QMainWindow):
         self.rpm_s_h.append(sample["rpm"])
         self.volt_s_h.append(sample["volt"])
         self.curr_s_h.append(sample["curr"])
-        self.thrust_s_h.append(sample["thrust"])
+        self.thrust_s_h.append(filtered_thrust)
         self.torque_s_h.append(filtered_torque)
         self.airspeed_s_h.append(sample["airspeed"])
         self._trim_history()
@@ -3161,8 +3366,25 @@ class ScientificTachRig(QMainWindow):
 
     def send_heartbeat(self):
         # Sent directly: not logged, not recorded, never blocked by FC mode.
-        if self.thread and self.thread.isRunning():
+        # Never during the bootloader window after the port opens (see _firmware_alive).
+        if self.thread and self.thread.isRunning() and self._data_since_connect:
             self.thread.send("n")
+
+    def _firmware_alive(self, msg=''):
+        """The firmware (not the bootloader) is running: it is safe to talk to it now.
+
+        Opening the port restarts the Mega. Bytes the board sent just before that
+        restart can still arrive in the first moments, so a line only counts once
+        2.5 s have passed since the port opened, or when it is the firmware's own
+        start-up message.
+        """
+        if self._data_since_connect:
+            return
+        since_open = time.time() - (self._connected_since or time.time())
+        if 'CONTROLLER_BOOT_COMPLETE' not in msg and since_open < 2.5:
+            return
+        self._data_since_connect = True
+        self.send_arduino_torque_bypass()
 
     def toggle_airspeed_i2c(self):
         if not (self.thread and self.thread.isRunning()):
@@ -3504,6 +3726,11 @@ class ScientificTachRig(QMainWindow):
             if not math.isfinite(self.daq_torque_from_frame(daq_frame)):
                 self.status_lbl.setText('STATUS: GSV-8DS TORQUE OFFLINE / NOT CALIBRATED')
                 return
+        if self.is_daq_thrust():
+            daq_frame, _, _ = self.fresh_daq_sample()
+            if not math.isfinite(self.daq_thrust_from_frame(daq_frame)):
+                self.status_lbl.setText('STATUS: GSV-8DS THRUST OFFLINE / NOT CALIBRATED')
+                return
         mode = self.auto_mode.currentText()
         sweep_mode = mode == "Step Sweep"
         if sweep_mode:
@@ -3635,7 +3862,7 @@ class ScientificTachRig(QMainWindow):
         return value if isinstance(value, (float, int)) and math.isfinite(value) else ''
 
     def extra_csv_header(self):
-        return ['Torque_Source', 'DAQ_Channel', 'DAQ_Requested_SPS', 'DAQ_Receipt_Delta_ms_Estimated',
+        return ['Thrust_Source', 'Torque_Source', 'DAQ_Channel', 'DAQ_Requested_SPS', 'DAQ_Receipt_Delta_ms_Estimated',
                 'DAQ_Last_Receive_Age_ms', 'Thrust_Sequence', 'Thrust_Fresh_This_Log_Row',
                 'Thrust_Sample_Age_ms_Estimated', 'DAQ_GUI_Software_Tare_Active', 'DAQ_GUI_Tare_Offset_Nm'] + \
                [f'GSV_{a}_DeviceOutput_{u}' for a,u in zip(AXIS_NAMES, AXIS_UNITS)] + \
@@ -3644,7 +3871,7 @@ class ScientificTachRig(QMainWindow):
                [f'GSV_{a}_GUIZeroOffset_{u}' for a,u in zip(AXIS_NAMES, AXIS_UNITS)]
 
     def extra_csv_row(self, index):
-        return [self.torque_source_h[index], self.daq_channel_h[index], self.daq_rate_h[index],
+        return [self.thrust_source_h[index], self.torque_source_h[index], self.daq_channel_h[index], self.daq_rate_h[index],
                 self.daq_delta_h[index], self.daq_age_h[index], self.thrust_seq_h[index],
                 self.thrust_fresh_h[index], self.thrust_age_h[index],
                 self.daq_tare_active_h[index], self.daq_tare_h[index]] + \
@@ -3707,11 +3934,11 @@ class ScientificTachRig(QMainWindow):
             for i in range(end_index):
                 writer.writerow([
                     self.timestamp_h[i], self.time_h[i], self.pwm_h[i], self.rpm_h[i],
-                    self.volt_h[i], self.curr_h[i], self.thrust_h[i],
+                    self.volt_h[i], self.curr_h[i], self.csv_number(self.thrust_h[i]),
                     self.csv_number(self.torque_h[i]), self.airspeed_h[i],
                     self.adc_v_h[i], self.adc_i_h[i], self.refresh_h[i],
                     self.pwm_s_h[i], self.rpm_s_h[i], self.volt_s_h[i],
-                    self.curr_s_h[i], self.thrust_s_h[i], self.csv_number(self.torque_s_h[i]),
+                    self.curr_s_h[i], self.csv_number(self.thrust_s_h[i]), self.csv_number(self.torque_s_h[i]),
                     self.airspeed_s_h[i]
                 ] + self.extra_csv_row(i))
 
@@ -3776,7 +4003,7 @@ class ScientificTachRig(QMainWindow):
         'time_h', 'timestamp_h', 'pwm_h', 'rpm_h', 'volt_h', 'curr_h',
         'thrust_h', 'torque_h', 'airspeed_h', 'pwm_s_h', 'rpm_s_h', 'volt_s_h',
         'curr_s_h', 'thrust_s_h', 'torque_s_h', 'airspeed_s_h', 'adc_v_h', 'adc_i_h',
-        'refresh_h', 'thrust_seq_h', 'thrust_fresh_h', 'thrust_age_h',
+        'refresh_h', 'thrust_seq_h', 'thrust_fresh_h', 'thrust_age_h', 'thrust_source_h',
         'torque_source_h', 'daq_age_h', 'daq_delta_h', 'daq_channel_h', 'daq_rate_h',
         'daq_tare_h', 'daq_tare_active_h', 'sixaxis_aligned_h', 'sixaxis_filtered_h',
         'sixaxis_filter_window_h', 'sixaxis_gui_zero_h')
@@ -3861,8 +4088,10 @@ def _report_unhandled_exception(exc_type, exc, tb):
         log = getattr(widget, 'log_txt', None)
         if log is not None:
             log.append(f"[{time.strftime('%H:%M:%S')}] INTERNAL ERROR: {exc_type.__name__}: {exc}")
-            if hasattr(widget, 'log_page'):
-                widget.tabs.setCurrentWidget(widget.log_page)
+            # Never switch pages mid-test: note it on the status line instead.
+            status = getattr(widget, 'status_lbl', None)
+            if status is not None:
+                status.setText('STATUS: INTERNAL ERROR LOGGED - see Event log and pushpak_errors.log')
 
 
 if __name__ == "__main__":

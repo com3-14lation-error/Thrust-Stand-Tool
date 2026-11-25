@@ -295,6 +295,10 @@ int currentPWM = 1000, targetPWM = 1000;
 float currentPWMUs = 1000.0;
 int pwmFrequency = 50;
 bool escArmed = false, isStopping = false;
+// The ESC signal is OFF (pin held low, no pulses) until the operator arms.
+// The Arduino can be powered from the battery's 5 V BEC before the PC connects,
+// and an idle pulse sent from power-up would arm the ESC with nobody at the GUI.
+bool escSignalOn = false;
 unsigned long lastRampTime = 0, lastUsbSend = 0, lastTelemetrySend = 0;
 unsigned long rampStartTime = 0, selectedRampTimeMs = 10000;
 unsigned long rampStartMicros = 0;
@@ -429,8 +433,31 @@ void initPWM() {
   ICR1 = (16000000L / (8L * pwmFrequency)) - 1;
   OCR1A = ESC_DISARM_US * 2;
 
-  TCCR1A = _BV(COM1A1) | _BV(WGM11);
+  // The timer always runs; COM1A1 connects it to the pin only while the signal is on.
+  digitalWrite(THROTTLE_PIN, LOW);
+  TCCR1A = (escSignalOn ? _BV(COM1A1) : 0) | _BV(WGM11);
   TCCR1B = _BV(WGM13) | _BV(WGM12) | _BV(CS11);
+}
+
+void sendStatus(const __FlashStringHelper *msg);  // defined below
+
+void setEscSignal(bool on) {
+  if (on == escSignalOn) return;
+  escSignalOn = on;
+  if (on) {
+    TCNT1 = 0;                      // start a clean period
+    TCCR1A |= _BV(COM1A1);          // pulses at the current OCR1A (idle while arming)
+    sendStatus(F("STATUS:ESC_SIGNAL_ON_IDLE_1000"));
+  } else {
+    TCCR1A &= ~(_BV(COM1A1) | _BV(COM1A0));
+    digitalWrite(THROTTLE_PIN, LOW); // steady low = "no signal" for the ESC
+    sendStatus(F("STATUS:ESC_SIGNAL_OFF_LOW"));
+  }
+}
+
+// Signal only while an arm / ESC sequence runs or the ESC is armed.
+void updateEscSignal() {
+  setEscSignal(timedAction != ACTION_NONE || escArmed);
 }
 
 void writePWM(int microseconds) {
@@ -2273,8 +2300,9 @@ void setup() {
   sendStatus(F("STATUS:CONTROLLER_BOOT_COMPLETE"));
 
   pwmFrequency = loadEscFrequency();  // 50 Hz if no validated saved choice
+  escSignalOn = false;
   initPWM();
-  sendStatus(F("STATUS:SAFE_BOOT_LOW_1000"));
+  sendStatus(F("STATUS:SAFE_BOOT_ESC_SIGNAL_OFF_UNTIL_ARM"));
   sendStatusInt(F("STATUS:PWM_FREQ_RESTORED_"), pwmFrequency);
   sendStatusInt(F("STATUS:PWM_FREQ_SET_"), pwmFrequency);
   writePWM(ESC_DISARM_US);
@@ -2320,6 +2348,7 @@ void setup() {
 
 void loop() {
   updateTimedAction();
+  updateEscSignal();
   updateMotor();
   updateArduinoAutoTest();
   updateArduinoSweepTest();

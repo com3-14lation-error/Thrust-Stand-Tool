@@ -1,0 +1,7 @@
+# Logs (except critical.log)
+*.log
+!critical.log
+
+/App/auto_logs
+/App/daq_logs
+/App/dynamic_logs

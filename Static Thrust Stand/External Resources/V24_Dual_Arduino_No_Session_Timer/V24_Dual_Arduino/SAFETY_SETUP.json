@@ -1,0 +1,4 @@
+{
+  "max_verified_thrust_g": null,
+  "notes": "Set a physically verified emergency threshold for your motor/stand before enabling automatic mode. Must exceed target."
+}

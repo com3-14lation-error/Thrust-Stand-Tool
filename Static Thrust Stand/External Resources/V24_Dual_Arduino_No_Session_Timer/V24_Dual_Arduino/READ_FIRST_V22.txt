@@ -1,0 +1,12 @@
+V22 - Emergency thrust threshold set from GUI, saved persistently
+
+1. Run START_HERE.bat. On Automatic thrust tab enter the independently verified rig emergency thrust threshold (grams).
+2. Click SAVE LIMIT once, confirm the value. This writes SAFETY_SETUP.json automatically in the same folder.
+3. The limit reloads next time you start the GUI; there is no need to edit with Notepad or enter it on each launch.
+4. To change it, stop automatic operation, update the field and click SAVE LIMIT again. Unsaved edits cannot silently change the active threshold.
+5. Confirm Nano and Mega verification, known-weight load-cell calibration, supported ESC PWM protocol, and emergency power cut-off prior to live test.
+6. The emergency threshold is NOT the target thrust and causes STOP + DISARM when exceeded. Ordinary overshoot of target should reduce PWM.
+
+Both Arduino firmware sketches, all three CSV logging modes, and existing control logic remain unchanged from V21.
+Do not copy a new default SAFETY_SETUP.json over your saved threshold during future updates.
+Experimental PC-hosted controller is NOT a safety-rated protective system.

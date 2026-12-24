@@ -1,0 +1,13 @@
+V17 — Dual Arduino Thrust & RPM Test Stand
+Open START_HERE.bat after extracting the entire ZIP. Use the same V15.2 Nano and Mega firmware; no reupload if V16 worked. Both sketches are included unchanged.
+
+Automatic thrust tab:
+- Continuous hold: maintain target until STOP, a fault or a configurable safety timeout (default 300 s, max 900 s). Timed hold: same feedback algorithm but separate duration (default 120 s). Neither mode stops just because target is reached.
+- Step mode recommended first. Default caps +8/-10 us per update, 0.25 s interval. Steps shrink near target. These are experimental settings, not tuned for your motor.
+- PID optional: bounded positional PID with integral clamping, derivative on measurement and deadband hold; direction and step limits still applied. Kp, Ki, Kd are not plant-tuned. Step and PID are mutually exclusive.
+- Enter a rig-validated maximum safe thrust and PWM. The default ceiling is 1200 us, not a certified safe limit. Check sensor direction and known weight, tare, then arm at 1000 us. Do not operate with propeller until protective measures and feedback are independently validated. Physical ESC power cutoff required.
+- During run edit target and click APPLY NEW TARGET. Target must stay within latched limits; deadline is not extended. Other settings require stop/restart. STOP + DISARM always available at top.
+- Displays actual thrust, filtered error, requested and applied PWM setting (not electrical measurement), time remaining. Combined/Nano/Mega logging preserved and automatic log mandatory; event log records target changes.
+- Retains V16 stop conditions: raw thrust limit / wrong polarity, stale or invalid feedback, command acknowledgement timeout, run deadline, ceiling/no-response faults. Host-based software is not a safety system; firmware watchdog for PC heartbeat is unchanged.
+
+Validated in development: Python syntax, 11 controller unit tests, archive integrity, unchanged Arduino sketch bytes. GUI rendering, Arduino compilation, real motor/PID response and physical safety protections not tested. Older README files included for setup and firmware reference; V17 instructions supersede them on auto mode.

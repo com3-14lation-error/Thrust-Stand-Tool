@@ -1,0 +1,8 @@
+# Logs (except critical.log)
+*.log
+!critical.log
+
+/App/auto_logs
+/App/thrust_calibration_checks
+
+__pycache__/

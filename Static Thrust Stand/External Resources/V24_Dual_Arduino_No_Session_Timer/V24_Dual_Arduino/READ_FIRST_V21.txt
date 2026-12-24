@@ -1,0 +1,13 @@
+V21 | DUAL ARDUINO THRUST TEST STAND | NEW LAPTOP
+================================================
+1. Extract the whole ZIP to a folder with write access (for example Documents\ThrustStandV21).
+2. Install Python 3 and Arduino IDE if not already installed. Double click START_HERE.bat to check/install Python dependencies and launch the GUI.
+3. USB Nano: HX711 + RPM measurements. USB Mega: ESC throttle on D11. Use separate COM ports in GUI.
+4. Nano firmware and Mega firmware are copied UNCHANGED from the working V20 distribution. No Arduino reflash is required if they already report correctly.
+5. BEFORE AUTO MODE: edit SAFETY_SETUP.json and replace null for max_verified_thrust_g with your independently established SAFE EMERGENCY LOAD/TRIP THRESHOLD in grams. It must exceed target thrust. This is deliberately not assumed by software. A physical ESC cutoff remains mandatory.
+6. Tare Nano, verify calibrated readings with known mass, verify RPM and correct signal direction. Verify manual motor control with propeller removed.
+7. On Automatic thrust tab: set target g, maximum PWM 1050-1600, step 1-50 microseconds, update 100-2000 ms. ARM ESC, confirm ARMED_IDLE, then START AUTO. Use APPLY TARGET LIVE for each new target without rearming.
+8. Output clamps at PWM ceiling instead of tripping after two seconds; overshoot of TARGET causes PWM reduction. No separate deadband or soft operational limits. Genuine emergency overload, stale feedback, missing heartbeat, PWM mismatch, max 900-second session, or STOP still terminates motor command.
+9. Logging: independent Nano, independent Mega, combined, automatic-control and event CSV files. Select logs in Data Logging tab; auto log starts with AUTO.
+10. Stop motor using STOP + DISARM, and isolate ESC power using independent physical cutoff. Software STOP is NOT an emergency stop.
+11. The interface has NOT been verified on physical equipment. Use propeller-free bench verification and check manual arming/PWM response before relying on automatic control.

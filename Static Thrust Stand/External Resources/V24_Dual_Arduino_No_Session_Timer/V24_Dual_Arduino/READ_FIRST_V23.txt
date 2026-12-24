@@ -1,0 +1,24 @@
+V23 — Automatic thrust crash fix (from V22)
+
+FIX: Removed the obsolete GUI call to ThrustController.observe(), which does not
+exist and caused STOPPED: GUI control exception after receiving Nano data.
+Every fresh Nano thrust sample is already processed through ThrustController.update()
+from the main control loop. The existing raw thrust emergency trip remains active.
+
+NO FIRMWARE CHANGE: Nano_Measurement.ino and Mega_ESC.ino are identical to V22.
+Do not re-upload either board just for this GUI correction.
+
+On Windows: extract the entire ZIP into a new, writable folder. Close the old
+GUI (and Arduino Serial Monitor), then double-click START_HERE.bat. Select
+the Nano and Mega COM ports. Confirm both VERIFIED; check load-cell tare and
+known-weight calibration; verify manual ESC arming and PWM without propeller.
+
+Existing saved emergency limit: copy your prior SAFETY_SETUP.json into the
+new V23_Dual_Arduino folder before launching, if you want to retain the value.
+Otherwise use SAVE LIMIT in the Automatic thrust tab after independent
+verification of the stand's threshold. The included default has null limit.
+
+V23 is NOT validated with a powered propeller or real hardware. The PC feedback
+loop is not safety-rated; retain an independent physical power cutoff.
+
+Regression test: python test_v23_auto_packet.py

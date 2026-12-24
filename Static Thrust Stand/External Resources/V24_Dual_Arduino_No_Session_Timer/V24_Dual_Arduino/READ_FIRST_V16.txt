@@ -1,0 +1,33 @@
+V16 - DUAL ARDUINO AUTOMATIC TARGET THRUST (EXPERIMENTAL)
+Based on the actual V15.3 ZIP. Both Arduino sketches are byte-for-byte unchanged.
+If V15.2/V15.3 is installed, no Arduino upload is needed.
+Nano: HX711 D3 SCK / D4 DT, RPM D2. Mega: ESC D11 and signal GND.
+Close Serial Monitor and older GUIs; run START_HERE.bat and verify both COM ports.
+Before enabling automatic mode, test manual PWM with propeller removed, verify
+known-weight calibration and positive thrust polarity, and validate the stop
+and stale-link protections with motor power isolated. Do not use this experimental
+controller with a spinning propeller until a qualified person validates the rig,
+load limits, mechanical guarding, emergency cutoff and control behavior.
+A physical independent ESC power cutoff is essential. No hardware watchdog
+is enabled in the inherited Mega firmware; a software STOP is not an E-stop.
+
+Automatic thrust tab:
+1. Tare with motor power isolated. Confirm ACK and known-weight reading; unload.
+2. Verify both boards and use at least 5 Hz Nano reporting (10 Hz recommended).
+3. Arm Mega at idle using the ESC's documented protocol. Verify the motor stopped.
+4. Enter target, independently established maximum safe thrust, PWM ceiling,
+   deadband and maximum runtime. Default 100 g, 1200 us, +/-10 g and 20 s are
+   example settings, NOT verified safe operating limits; maximum thrust is blank.
+5. START AUTO THRUST. Settings latch at start. STOP + DISARM ends the run.
+The PC filters the new thrust samples and adjusts PWM by up to 5 us at intervals
+of at least 350 ms. It waits for the Mega reported PWM setting before another
+change. The displayed applied PWM is firmware telemetry, not measured waveform.
+The controller requests STOP for stale feedback, wrong polarity, over-limit thrust,
+PWM mismatch, stalled feedback, excessive run time or target unreachable at ceiling.
+It is not a certified or deterministic real-time safety controller.
+
+Logs: combined, Nano and Mega remain individually selectable. Auto adds its own
+CSV with target, measured/filtered thrust, error, PWM and action, and records
+start/stop events. Combined logging adds control mode, target and error. It uses
+PC timestamps, not hardware-synchronized acquisition. All auto runs start a log.
+Tests: Python compile and simulated controller unit tests; not tested on a motor.

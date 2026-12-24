@@ -1,0 +1,11 @@
+V24 — No fixed automatic-test session duration
+
+Removed the prior 900-second automatic stop. Automatic thrust testing can continue while an operator changes the target live. The GUI now displays TEST ELAPSED (s), counting upwards, instead of SESSION REMAINING (s).
+
+STOP + DISARM, verified emergency thrust trip, stale/invalid feedback and communication failure protections are retained. Do not use this PC application as a safety-rated motor controller; maintain a physical power cutoff and supervise testing.
+
+This is a PC-only update: both Nano_Measurement.ino and Mega_ESC.ino are unchanged. You need not reupload them if already functioning.
+
+Extract V24 into a writable folder, keep/copy your previously VERIFIED SAFETY_SETUP.json to preserve emergency threshold, close old GUI, run START_HERE.bat. The supplied threshold defaults to null and must be verified before automatic testing.
+
+Tests: test_v21_control.py, test_v22_settings.py, test_v23_auto_packet.py, test_v24_unlimited.py. These are software tests, not physical motor tests.
